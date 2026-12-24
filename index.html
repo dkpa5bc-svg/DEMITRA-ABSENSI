@@ -18,13 +18,18 @@
   <h2 id="clock" style="margin:6px 0">--:--:--</h2>
   <video id="cam" autoplay muted playsinline></video>
   <h3 id="msg">Ketuk tombol untuk memulai</h3>
+  <div id="panel" style="display:none">
+    <select id="shift"><option>Pagi</option><option>Malam</option></select>
+    <button id="masuk" style="background:#059669">Absen masuk</button>
+    <button id="pulang" style="background:#d97706">Absen pulang</button>
+  </div>
   <button id="go" onclick="mulai()">Mulai absen</button>
   <p><a id="admin">Login admin</a></p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
 <script>
 // GANTI dengan URL Web App Anda (yang berakhiran /exec)
-const API = 'https://script.google.com/macros/s/AKfycbxJJTaUSNFJI-ZU-TjlRr9679aXLnnprdTTGG7oV-mV3CGSLj1Arsh7dvydq-P-xlGj/exec';
+const API = 'TEMPEL_URL_EXEC_DI_SINI';
 const MODEL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
 const $ = id => document.getElementById(id);
 const say = t => $('msg').textContent = t;
@@ -50,7 +55,7 @@ function bicara(teks, jenis) {
   speechSynthesis.speak(u);
 }
 
-const cari = () => faceapi.detectAllFaces($('cam'), new faceapi.TinyFaceDetectorOptions({inputSize:416}))
+const cari = () => faceapi.detectAllFaces($('cam'), new faceapi.TinyFaceDetectorOptions({inputSize:320, scoreThreshold:0.4}))
   .withFaceLandmarks().withFaceDescriptors();
 
 // Satu ketukan diperlukan agar browser mengizinkan suara
@@ -58,14 +63,30 @@ async function mulai() {
   $('go').style.display = 'none';
   bicara('Sistem absensi siap', 'WANITA');
   try {
-    $('cam').srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
+    $('cam').srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user', width:{ideal:640}, height:{ideal:480}}});
     say('Menyiapkan pengenal wajah...');
     await Promise.all(['tinyFaceDetector','faceLandmark68Net','faceRecognitionNet'].map(n => faceapi.nets[n].loadFromUri(MODEL)));
   } catch (e) {
     say('Kamera atau model gagal dimuat. Izinkan kamera, lalu muat ulang.');
     return;
   }
+  say('Pemanasan kamera...');
+  await cari();
   while (true) await scan();
+}
+
+// Tampilkan pilihan; batal sendiri setelah 20 detik
+function pilih() {
+  const jam = Number(new Date().toLocaleString('en-GB', {timeZone:'Asia/Makassar', hour:'2-digit', hourCycle:'h23'}));
+  $('shift').value = jam >= 4 && jam < 14 ? 'Pagi' : 'Malam';
+  $('panel').style.display = 'block';
+  $('panel').scrollIntoView({block:'end'});
+  return new Promise(ok => {
+    const selesai = tipe => { clearTimeout(t); $('panel').style.display = 'none'; ok(tipe); };
+    const t = setTimeout(() => selesai(null), 20000);
+    $('masuk').onclick = () => selesai('MASUK');
+    $('pulang').onclick = () => selesai('PULANG');
+  });
 }
 
 // Wajah yang masih di depan kamera. Dicatat lagi setelah pergi lalu muncul kembali.
@@ -73,7 +94,7 @@ let hadir = [];
 const jarak = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
 
 async function scan() {
-  await tunggu(500);
+  await tunggu(100);
   const found = await cari();
   const now = Date.now();
   hadir = hadir.filter(p => now - p.lihat < 3000 && now < p.ulang);
@@ -91,20 +112,27 @@ async function scan() {
   const v = $('cam'), c = document.createElement('canvas');
   c.width = 480; c.height = 480 * v.videoHeight / v.videoWidth;
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-  const foto = c.toDataURL('image/jpeg', 0.75), hasil = [];
+  const foto = c.toDataURL('image/jpeg', 0.75);
   say('Mengenali wajah...');
   for (const p of baru) {
     hadir.push(p);
     try {
-      const res = await api({action:'auto', desc:p.d, payload:{lokasi:gps, fotoBase64:foto}});
-      if (!res.success) p.ulang = Date.now() + 5000; // coba lagi jika belum dikenali
-      hasil.push(res.message);
+      let res = await api({action:'identify', desc:p.d});
+      if (!res.success) {
+        p.ulang = Date.now() + 5000;
+      } else {
+        say(res.user.nama + ', pilih shift lalu masuk atau pulang');
+        const tipe = await pilih();
+        if (!tipe) continue;
+        say('Mengirim absen...');
+        res = await api({action:'auto', desc:p.d, payload:{tipe, shift:$('shift').value, lokasi:gps, fotoBase64:foto}});
+      }
+      say(res.message);
       bicara(res.message, res.suara);
     } catch (e) {
       p.ulang = Date.now() + 5000;
-      hasil.push('Server tidak bisa dihubungi.');
+      say('Server tidak bisa dihubungi. Cek rekap sebelum mengulang.');
     }
-    say(hasil.join(' '));
   }
   hadir.forEach(p => p.lihat = Date.now());
 }
