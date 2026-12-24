@@ -29,7 +29,7 @@ button{background:#2563eb;font-weight:700}
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
 <script>
 // ISI DUA ALAMAT INI (URL Web App yang berakhiran /exec)
-const API = 'https://script.google.com/macros/s/AKfycbxdN69Lp5y1_EQjvO54Ccy8bNTqF6tR7UbEgkAb6TA9oFn8FuEQEkRFiLO1NrvVcxJC/exec';
+const API = 'https://script.google.com/macros/s/AKfycbxJJTaUSNFJI-ZU-TjlRr9679aXLnnprdTTGG7oV-mV3CGSLj1Arsh7dvydq-P-xlGj/exec';
 const PORTAL = API;
 
 const $ = id => document.getElementById(id);
@@ -48,7 +48,13 @@ setInterval(() => $('jam').textContent = new Date().toLocaleString('id-ID', { ti
     $('v').srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
     const M = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
     await Promise.all([faceapi.nets.tinyFaceDetector, faceapi.nets.faceLandmark68Net, faceapi.nets.faceRecognitionNet].map(n => n.loadFromUri(M)));
-    if (monitor) { $('mon').hidden = false; tulis('Login admin untuk memulai'); return; }
+    if (monitor) {
+      $('mon').hidden = false;
+      const aktif = !!localStorage.getItem('dkp_kunci');
+      $('au').hidden = $('ap').hidden = aktif;
+      tulis(aktif ? 'Tekan Mulai untuk absensi' : 'Aktivasi Admin, cukup sekali');
+      return;
+    }
     $('hp').hidden = false;
     const r = await api({ aksi: 'nama' });
     $('nama').append(new Option('Pilih nama Anda', ''), ...r.data.map(x => new Option(x.nama, x.user)));
@@ -86,7 +92,14 @@ function bicara(t) {
 
 $('mulai').onclick = async () => {
   speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
-  const auth = { user: $('au').value, pass: $('ap').value };
+  let kunci = localStorage.getItem('dkp_kunci');
+  if (!kunci) {
+    const r = await api({ aksi: 'aktifkan', user: $('au').value, pass: $('ap').value });
+    if (!r.success) return tulis(r.message);
+    localStorage.setItem('dkp_kunci', kunci = r.kunci);
+  }
+  $('mon').hidden = true;
+  const auth = { kunci };
   let daftar = [], muat = 0, lalu = '', sama = 0;
   const jeda = {};
   tulis('Mengambil data wajah...');
@@ -94,7 +107,7 @@ $('mulai').onclick = async () => {
     try {
       if (Date.now() - muat > 120000) { // ambil pendaftar baru tiap 2 menit
         const r = await api({ aksi: 'wajah', ...auth });
-        if (!r.success) return tulis(r.message);
+        if (!r.success) { if (r.kunciSalah) localStorage.removeItem('dkp_kunci'); return tulis(r.message + ' Muat ulang halaman.'); }
         daftar = r.data; muat = Date.now(); $('mon').hidden = true; tulis('Silakan hadap ke kamera');
       }
       const f = await pindai();
