@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demitra Face ID</title>
+<style>
+body{margin:0;background:#0b1120;color:#f8fafc;font:16px system-ui,sans-serif;text-align:center;padding:12px}
+h1{font-size:20px;margin:6px}
+video{width:100%;max-width:760px;max-height:62vh;border-radius:16px;transform:scaleX(-1);background:#000}
+select,input,button{display:block;width:100%;max-width:360px;margin:8px auto;padding:12px;border-radius:10px;border:1px solid #233152;background:#131c31;color:#fff;font-size:16px;box-sizing:border-box}
+button{background:#2563eb;font-weight:700}
+#msg{font-size:clamp(18px,3vw,34px);font-weight:800;min-height:2.4em;color:#34d399}
+#jam{font-variant-numeric:tabular-nums;color:#60a5fa}
+[hidden]{display:none}
+</style></head><body>
+<h1>PT. Demitra Karsa Perdana</h1>
+<div id="jam"></div>
+<video id="v" autoplay muted playsinline></video>
+<div id="msg">Memuat kamera...</div>
+<div id="hp" hidden>
+  <select id="nama"></select>
+  <input id="pass" type="password" placeholder="Password akun Anda">
+  <button id="daftar">Daftarkan wajah saya</button>
+  <button id="lihat">Buka biodata dan rekap absen</button>
+</div>
+<div id="mon" hidden>
+  <input id="au" placeholder="Username admin"><input id="ap" type="password" placeholder="Password admin">
+  <button id="mulai">Mulai absensi (aktifkan suara)</button>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
+<script>
+// ISI DUA ALAMAT INI (URL Web App yang berakhiran /exec)
+const API = 'https://script.google.com/macros/s/https://script.google.com/macros/s/AKfycbxdN69Lp5y1_EQjvO54Ccy8bNTqF6tR7UbEgkAb6TA9oFn8FuEQEkRFiLO1NrvVcxJC/exec';
+const PORTAL = API;
+
+const $ = id => document.getElementById(id);
+const monitor = new URLSearchParams(location.search).get('mode') === 'monitor';
+const tulis = t => $('msg').textContent = t;
+const api = async body => (await fetch(API, { method: 'POST', body: JSON.stringify(body) })).json();
+const tunggu = ms => new Promise(r => setTimeout(r, ms));
+const pindai = () => faceapi.detectSingleFace($('v'), new faceapi.TinyFaceDetectorOptions({ inputSize: 320 }))
+  .withFaceLandmarks().withFaceDescriptor();
+
+setInterval(() => $('jam').textContent = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Makassar' }) + ' WITA', 1000);
+
+(async () => {
+  try {
+    if (!monitor && localStorage.getItem('dkp_wajah')) return location.replace(PORTAL);
+    $('v').srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+    const M = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
+    await Promise.all([faceapi.nets.tinyFaceDetector, faceapi.nets.faceLandmark68Net, faceapi.nets.faceRecognitionNet].map(n => n.loadFromUri(M)));
+    if (monitor) { $('mon').hidden = false; tulis('Login admin untuk memulai'); return; }
+    $('hp').hidden = false;
+    const r = await api({ aksi: 'nama' });
+    $('nama').append(new Option('Pilih nama Anda', ''), ...r.data.map(x => new Option(x.nama, x.user)));
+    tulis('Pilih nama, lalu hadapkan wajah ke kamera');
+  } catch (e) { tulis('Gagal: ' + e.message); }
+})();
+
+$('lihat').onclick = () => location.href = PORTAL;
+
+$('daftar').onclick = async () => {
+  if (!$('nama').value || !$('pass').value) return tulis('Pilih nama dan isi password');
+  $('daftar').disabled = true;
+  try {
+    const s = [];
+    for (let i = 0; i < 20 && s.length < 3; i++) {
+      tulis('Merekam wajah ' + s.length + '/3, tahan posisi');
+      const f = await pindai(); if (f) s.push(f.descriptor);
+      await tunggu(400);
+    }
+    if (s.length < 3) return tulis('Wajah tidak terbaca. Cari tempat lebih terang lalu ulangi.');
+    const d = Array.from(s[0], (_, i) => (s[0][i] + s[1][i] + s[2][i]) / 3);
+    const r = await api({ aksi: 'daftar', user: $('nama').value, pass: $('pass').value, d });
+    tulis(r.message);
+    if (r.success) { localStorage.setItem('dkp_wajah', '1'); await tunggu(2500); location.href = PORTAL; }
+  } catch (e) { tulis('Gagal: ' + e.message); }
+  finally { $('daftar').disabled = false; }
+};
+
+function bicara(t) {
+  return new Promise(res => {
+    const u = new SpeechSynthesisUtterance(t); u.lang = 'id-ID';
+    u.onend = u.onerror = res; speechSynthesis.speak(u); setTimeout(res, 9000);
+  });
+}
+
+$('mulai').onclick = async () => {
+  speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
+  const auth = { user: $('au').value, pass: $('ap').value };
+  let daftar = [], muat = 0, lalu = '', sama = 0;
+  const jeda = {};
+  tulis('Mengambil data wajah...');
+  for (;;) {
+    try {
+      if (Date.now() - muat > 120000) { // ambil pendaftar baru tiap 2 menit
+        const r = await api({ aksi: 'wajah', ...auth });
+        if (!r.success) return tulis(r.message);
+        daftar = r.data; muat = Date.now(); $('mon').hidden = true; tulis('Silakan hadap ke kamera');
+      }
+      const f = await pindai();
+      let cocok = '', min = 0.5;
+      if (f) for (const w of daftar) {
+        const j = faceapi.euclideanDistance(f.descriptor, w.d);
+        if (j < min) { min = j; cocok = w.id; }
+      }
+      sama = cocok && cocok === lalu ? sama + 1 : 0; lalu = cocok;
+      if (sama >= 2 && !(jeda[cocok] > Date.now())) { // cocok 3 kali berturut-turut
+        const r = await api({ aksi: 'absen', id: cocok, ...auth });
+        tulis(r.message);
+        if (!r.diam) await bicara(r.message); else await tunggu(2000);
+        jeda[cocok] = Date.now() + 30000; sama = 0;
+        tulis('Silakan hadap ke kamera');
+      }
+    } catch (e) { tulis('Koneksi bermasalah, mencoba lagi...'); await tunggu(3000); }
+    await tunggu(300);
+  }
+};
+</script></body></html>
