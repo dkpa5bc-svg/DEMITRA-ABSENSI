@@ -7,23 +7,18 @@
 <style>
   body{margin:0;background:#0b1120;color:#f8fafc;font-family:system-ui,sans-serif;text-align:center;padding:16px}
   .box{max-width:420px;margin:auto}
-  video{width:100%;aspect-ratio:3/4;object-fit:cover;background:#000;border-radius:16px;transform:scaleX(-1)}
+  video{width:100%;max-height:60vh;aspect-ratio:3/4;object-fit:cover;background:#000;border-radius:16px;transform:scaleX(-1)}
   button,select{width:100%;padding:14px;margin-top:10px;border:0;border-radius:12px;font:700 15px system-ui;color:#fff;background:#2563eb}
-  #panel,#retry{display:none}
   a{color:#94a3b8;font-size:13px}
 </style>
 </head>
 <body>
 <div class="box">
   <h3>PT. Demitra Karsa Perdana</h3>
+  <h2 id="clock" style="margin:6px 0">--:--:--</h2>
   <video id="cam" autoplay muted playsinline></video>
-  <h3 id="msg">Memuat kamera...</h3>
-  <div id="panel">
-    <select id="shift"><option>Pagi</option><option>Malam</option><option>Non-Shift</option></select>
-    <button style="background:#059669" onclick="kirim('MASUK')">Absen masuk</button>
-    <button style="background:#d97706" onclick="kirim('PULANG')">Absen pulang</button>
-  </div>
-  <button id="retry" onclick="scan()">Scan ulang</button>
+  <h3 id="msg">Ketuk tombol untuk memulai</h3>
+  <button id="go" onclick="mulai()">Mulai absen</button>
   <p><a id="admin">Login admin</a></p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
@@ -40,52 +35,79 @@ navigator.geolocation?.getCurrentPosition(p => gps = p.coords.latitude.toFixed(5
 // text/plain agar tidak diblokir CORS
 const api = async body => (await fetch(API, {method:'POST', headers:{'Content-Type':'text/plain'}, body:JSON.stringify(body)})).json();
 
-async function start() {
+const tick = () => $('clock').textContent = new Date().toLocaleString('id-ID', {timeZone:'Asia/Makassar', weekday:'long', day:'numeric', month:'long', hour:'2-digit', minute:'2-digit', second:'2-digit'}) + ' WITA';
+tick(); setInterval(tick, 1000);
+const tunggu = ms => new Promise(r => setTimeout(r, ms));
+
+function bicara(teks, jenis) {
+  const u = new SpeechSynthesisUtterance(teks);
+  const pria = String(jenis).toUpperCase() === 'PRIA';
+  const list = speechSynthesis.getVoices().filter(v => v.lang.replace('_','-').startsWith('id'));
+  const pas = list.find(v => (pria ? /ardi|andika|\bmale/i : /gadis|damayanti|female/i).test(v.name));
+  u.lang = 'id-ID';
+  if (pas || list[0]) u.voice = pas || list[0];
+  if (pria && !pas) u.pitch = 0.6; // tiruan suara pria jika perangkat tak punya
+  speechSynthesis.speak(u);
+}
+
+const cari = () => faceapi.detectAllFaces($('cam'), new faceapi.TinyFaceDetectorOptions({inputSize:416}))
+  .withFaceLandmarks().withFaceDescriptors();
+
+// Satu ketukan diperlukan agar browser mengizinkan suara
+async function mulai() {
+  $('go').style.display = 'none';
+  bicara('Sistem absensi siap', 'WANITA');
   try {
     $('cam').srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
     say('Menyiapkan pengenal wajah...');
     await Promise.all(['tinyFaceDetector','faceLandmark68Net','faceRecognitionNet'].map(n => faceapi.nets[n].loadFromUri(MODEL)));
-    scan();
   } catch (e) {
-    say('Kamera atau model gagal dimuat. Izinkan akses kamera, lalu muat ulang.');
+    say('Kamera atau model gagal dimuat. Izinkan kamera, lalu muat ulang.');
+    return;
   }
+  while (true) await scan();
 }
 
+// Wajah yang masih di depan kamera. Dicatat lagi setelah pergi lalu muncul kembali.
+let hadir = [];
+const jarak = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+
 async function scan() {
-  $('panel').style.display = $('retry').style.display = 'none';
-  say('Hadapkan wajah ke kamera');
-  let face;
-  while (!face) {
-    await new Promise(r => setTimeout(r, 500));
-    const found = await faceapi.detectAllFaces($('cam'), new faceapi.TinyFaceDetectorOptions({inputSize:416}))
-      .withFaceLandmarks().withFaceDescriptors();
-    if (found.length === 1) face = found[0];
+  await tunggu(500);
+  const found = await cari();
+  const now = Date.now();
+  hadir = hadir.filter(p => now - p.lihat < 3000 && now < p.ulang);
+  const baru = [];
+  for (const f of found) {
+    const d = Array.from(f.descriptor);
+    const p = hadir.find(x => jarak(x.d, d) < 0.5);
+    if (p) { p.lihat = now; p.d = d; }
+    else baru.push({d, lihat: now, ulang: Infinity});
   }
-  desc = Array.from(face.descriptor);
+  if (!baru.length) {
+    if (!found.length) say('Hadapkan wajah ke kamera');
+    return;
+  }
   const v = $('cam'), c = document.createElement('canvas');
   c.width = 480; c.height = 480 * v.videoHeight / v.videoWidth;
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-  photo = c.toDataURL('image/jpeg', 0.75);
+  const foto = c.toDataURL('image/jpeg', 0.75), hasil = [];
   say('Mengenali wajah...');
-  try {
-    const res = await api({action:'identify', desc});
-    if (res.success) {
-      say(res.user.nama + ' (' + res.user.site + ')');
-      $('panel').style.display = 'block';
-    } else say(res.message);
-  } catch (e) { say('Server tidak bisa dihubungi. Periksa URL dan internet.'); }
-  $('retry').style.display = 'block';
+  for (const p of baru) {
+    hadir.push(p);
+    try {
+      const res = await api({action:'auto', desc:p.d, payload:{lokasi:gps, fotoBase64:foto}});
+      if (!res.success) p.ulang = Date.now() + 5000; // coba lagi jika belum dikenali
+      hasil.push(res.message);
+      bicara(res.message, res.suara);
+    } catch (e) {
+      p.ulang = Date.now() + 5000;
+      hasil.push('Server tidak bisa dihubungi.');
+    }
+    say(hasil.join(' '));
+  }
+  hadir.forEach(p => p.lihat = Date.now());
 }
-
-async function kirim(tipe) {
-  $('panel').style.display = 'none';
-  say('Mengirim absen...');
-  try {
-    const res = await api({action:'attend', desc, payload:{tipe, shift:$('shift').value, status:'Hadir', lokasi:gps, fotoBase64:photo, keterangan:'Face ID'}});
-    say(res.message);
-  } catch (e) { say('Belum ada jawaban server. Cek rekap sebelum mengulang.'); }
-}
-start();
 </script>
 </body>
 </html>
